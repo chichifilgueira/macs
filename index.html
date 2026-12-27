@@ -1503,7 +1503,7 @@ class Arena {
     if (left > 0) {
       t.hurtT = T; t.hurtX = left / t.maxhp; if (t.log) this.jot(t, { k: 'hit', v: left + Math.min(0, t.hp), c, el: o.els && o.els[0], n: o.ctx && o.ctx.ab ? o.ctx.ab.name : '', crit: o.crit, dot: o.dot, react: o.react, late: o.late, shared: o.shared, wind: !!t.casting }); this.on('hurt', t, c, d, o); if (!o.dot) { this.fire(t, 'hurt', { target: c, gen }); if (left > t.maxhp * .12) this.fire(t, 'heavy', { target: c, gen }); }
       if (t.hp < t.maxhp * .35 && !t.wasLow) { t.wasLow = 1; this.fire(t, 'low', { target: c }); this.on('low', t); }
-      if (c && !o.dot && o.melee) { const th = t.sum('thorns') + t.P('thorns'); if (th) this.damage(c, d * th, { src: t, els: ['nature'], dot: 1 }); } if (t.casting && !o.dot && left > t.maxhp * .1 && !t.boss) this.interrupt(t, c);
+      if (c && !o.dot && o.melee) { const th = t.sum('thorns') + t.P('thorns'); if (th) this.damage(c, d * th, { src: t, els: ['nature'], dot: 1 }); } if (t.casting && !o.dot && left > t.maxhp * (this.brawler && this.brawler(t) ? .2 : .1) && !t.boss) this.interrupt(t, c);
     }
     if (t.hp <= 0 && t.alive) {
       if (t.st.undying) { t.hp = 1; return d; } if (t.procs.some(p => p.ev === 'death') && this.fire(t, 'death', { target: c })) { t.hp = t.maxhp * .25; this.apply(t, 'invuln', .8, 1, t); this.text(t, 'Refused', '#fff0b0', 1); return d; }
@@ -2460,6 +2460,39 @@ const GAME = G.GAME = {
 };
 const setTimeout0 = f => GAME.W.after(.01, f);
 G.CL = Object.keys(G.C); G.CI = {}; G.CL.forEach((k, i) => G.CI[k] = i); G.Data = Data; G.lvOf = lvOf; G.xpAt = xpAt; G.ilvl = ilvl;
+</script><script>/* Close-range fighters: people who fight with blades, axes, spears, daggers or fists can reach the enemy and stay there. */
+'use strict';
+{
+const A = Arena.prototype, KIND = { sword: 1, axe: 1, spear: 1, dagger: 1, fist: 1 }, LUNGE = 4.2, wrap = (k, f) => { const old = A[k]; A[k] = function (...a) { return f.call(this, old, ...a); }; };
+G.ST.hobble = { n: 'Off balance', slow: .2, c: '#d8b080' };
+const armed = a => !!(a.d && a.weapon && KIND[a.weapon.kind]), close = ab => !!(ab && ab.spec && ab.spec.tags.has('melee') && ab.spec.kind !== 'proj');
+/* a spellcaster who only carries a sword gets nothing until they actually hit somebody with it */
+const bar = a => { if (a._mb !== a.slots) { a._mb = a.slots; const l = (a.slots || []).filter(s => s && s.roles && s.roles.has('dmg')); a._mv = l.filter(close).length * 2 >= l.length; } return a._mv; };
+A.brawler = function (a) { return armed(a) && (this.t - (a.mlT ?? -99) < 6 || bar(a)); };
+/* moving toward an enemy in a fight: 15% faster. Moving away: nothing */
+A.chasing = function (a) {
+  if (!(a.mx || a.mz)) return false; if (this.t < (a.chT || 0) && this.t > a.chT - 1) return a.chV; a.chT = this.t + .12; a.chV = false;
+  if ((a.combatT < 6 || a.duel || (a === GAME.pa && typeof MAIN !== 'undefined' && MAIN.atk)) && this.brawler(a)) { const l = Math.hypot(a.mx, a.mz); a.chV = this.near(a.x, a.z, 24, b => b !== a && b.alive && !b.notarget && this.hostile(a, b)).some(b => { const d = dist(a, b); return d > 1 && ((b.x - a.x) * a.mx + (b.z - a.z) * a.mz) / d / l > .6; }); }
+  return a.chV;
+};
+wrap('moveSpeed', function (old, a) { const s = old.call(this, a); return s && a.d && !a.mt && this.chasing(a) ? s * 1.15 : s; });
+wrap('push', function (old, t, x, z) { const k = this.brawler(t) ? .5 : 1; return old.call(this, t, x * k, z * k); });
+wrap('apply', function (old, t, s, dur, p, c, ...r) { const D = G.ST[s]; if (D && !D.good && c !== t && (D.root || D.slow > 0) && !D.stun && this.brawler(t)) dur *= .5; return old.call(this, t, s, dur, p, c, ...r); });
+/* a melee hit throws the target off balance, so walking away takes more than walking */
+wrap('damage', function (old, t, d, o = {}) {
+  const v = old.call(this, t, d, o), c = o.src; if (v > 0 && c && c !== t && armed(c) && !o.dot && !o.react && !o.linked && !o.shared && !o.echoed && o.ctx && close(o.ctx.ab)) { c.mlT = this.t; if (t.alive && !t.boss && !t.fixed && !t.st.immune && !t.st.stoneform) { const e = this.t + 1.2 * (1 - t.P('ten')) * (this.brawler(t) ? .5 : 1), q = t.st.hobble; if (q) { q.end = Math.max(q.end, e); q.src = c; } else t.st.hobble = { n: 1, p: 1, pw: 0, t0: this.t, next: this.t + .5, end: e, src: c }; } } return v;
+});
+/* a swing at somebody just out of reach steps in first */
+A.reachOf = (a, t) => a.weapon.r + t.r * .6;
+A.canLunge = function (a, t) { return !!(t && t.alive && armed(a) && a.alive && !a.mt && !a.cc && !a.casting && !a.dash && !a.leap && !a.blocking && !a.st.root && !a.st.heavy && !a.st.disarm && !a.st.fear && this.t >= (a.lungeT || 0) && this.t >= (a.atkT || 0) && dist(a, t) <= this.reachOf(a, t) + LUNGE); };
+G.lunges = (W, c, t) => armed(c) && dist(c, t) > W.reachOf(c, t);
+wrap('basic', function (old, c, t) {
+  if (!t || !armed(c) || dist(c, t) <= this.reachOf(c, t) || !this.canLunge(c, t) || !this.hostile(c, t)) return old.call(this, c, t);
+  const W = this, goal = () => c.weapon.r * .6 + t.r * .6; c.lungeT = W.t + 3; c.f = angTo(c, t); c.pose = 'dash'; c.poseT = W.t; const D = { vx: 0, vz: 0, end: W.t + .4, lunge: 1 };
+  D.tick = () => { const d = dist(c, t); if (!t.alive || d <= goal()) { D.end = W.t; return; } D.vx = (t.x - c.x) / d * 20; D.vz = (t.z - c.z) / d * 20; c.f = angTo(c, t); }; D.tick(); D.done = () => { if (c.alive && t.alive && !c.cc && dist(c, t) <= W.reachOf(c, t) + .8) old.call(W, c, t); }; c.dash = D; return true;
+});
+{ const f = AI.fight; AI.fight = function (a, t, W, dt) { f.call(this, a, t, W, dt); if (armed(a) && !(a.evT > W.t)) { if (t.alive && dist(a, t) > W.reachOf(a, t) + .6 && W.canLunge(a, t)) W.basic(a, t); } }; }
+}
 </script><script>/* The simulated player population: persistent adventurers, guilds, chat, market, commissions, duels, events. */
 'use strict';
 {
@@ -4162,6 +4195,7 @@ const TOPIC = {
   getgear: [['best gear', 'get gear', 'find gear', 'equipment', 'armor', 'loot'], 'Getting gear', 'Dungeons and world bosses drop the best. Craft what you are missing.', () => 'Dungeons, world bosses, tournaments and every fifth floor of the Endless Stair give the best odds of top quality. What drops is random, so craft the exact pieces you still need, or check the auction house.', ['open', 'Open the Market', { p: 'market' }]],
   armour: [['armour'], 'Armour', 'Lowers the damage you take from most hits.', () => `Yours is <b>${Math.round(GAME.pa.armor)}</b>. It comes from gear, most of all plate and shields. Some abilities ignore part of it.`],
   power: [['physical power', 'magic power'], 'Power', 'What your abilities’ damage and healing are based on.', () => `You have <b>${GAME.pa.pp.toFixed(0)}</b> physical and <b>${GAME.pa.mpw.toFixed(0)}</b> magic power. Each comes from your highest skill of that kind plus your weapon. Swords, axes and bows favour physical; staves and wands favour magic.`, ['open', 'See your skills', { p: 'skills' }]],
+  closer: [['melee', 'close range', 'lunge', 'lunging', 'sword fighting', 'off balance'], 'Fighting up close', 'Swords, axes, spears, daggers and fists come with tools for reaching the enemy.', () => 'You move 15% faster toward an enemy in a fight. A normal attack lunges at a target just out of reach, once every three seconds. Your melee hits throw the target off balance, slowing them for about a second. Knockback, slows and roots affect you half as much, and it takes a bigger hit to break your casting. If most of your attacks are spells, you only get the speed and toughness for a few seconds after landing a melee hit.'],
   parry: [['parry', 'block', 'blocking'], 'Blocking and parrying', 'Hold block to soften hits. Raise it at the last moment to parry.', () => `${TOUCH.on ? 'Hold <b>Block</b>' : 'Hold <b>Shift</b>'} to block, which costs stamina. Raise it just before a hit lands to parry: you take nothing, and an attacker close to you is dazed.`],
   dodge: [['dodge', 'roll', 'dodge roll'], 'Dodging', 'A roll avoids damage for about a third of a second.', () => `${TOUCH.on ? 'Tap <b>Dodge</b>' : 'Press <b>Space</b>'} while moving. It costs stamina, so save it for the big hits.`],
   ward: [['ward', 'poise', 'guard bar'], 'Boss wards and poise', 'Some bosses put up a ward you must break before they can be hurt.', () => 'The panel under the boss’s name says what breaks it: a certain element, a reaction, or heavy hits, blocks and parries that wear down its poise.'],
@@ -4366,7 +4400,7 @@ UI.act.lookhat = () => { LOOKS.bare = !LOOKS.bare; UI.refresh(true); };
    Nothing here runs, and nothing else changes, unless a room is open. */
 'use strict';
 const NET = G.NET = {
-  VER: 2, MAX: 3, RATE: 1 / 15, SEE: 78, on: false, host: false, guest: false, code: '', st: '', err: '', ps: [], peer: null, conn: null, list: [],
+  VER: 3, MAX: 3, RATE: 1 / 15, SEE: 78, on: false, host: false, guest: false, code: '', st: '', err: '', ps: [], peer: null, conn: null, list: [],
   opt() { let o = {}; try { o = JSON.parse(localStorage.getItem('macs.peer') || '{}'); } catch (e) { } return Object.assign({ debug: 0 }, o); }, id: c => 'macsroom1-' + c.toLowerCase(),
   newCode() { const A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789', b = new Uint32Array(5); crypto.getRandomValues(b); return [...b].map(x => A[x % A.length]).join(''); },
   why(e) { const t = e && e.type; return { 'peer-unavailable': 'No room has that code right now. Check the letters, and that your friend still has the room open.', network: 'The meeting service could not be reached. Check your connection and try again.', 'server-error': 'The meeting service is not answering. Try again in a minute.', 'socket-error': 'The meeting service could not be reached. Some school, work and phone networks block it.', 'socket-closed': 'The meeting service closed the line. Try again.', 'browser-incompatible': 'This browser cannot connect to other players.', 'unavailable-id': 'That code is taken. Try once more.', webrtc: 'Your two networks could not reach each other. Try a different network for one of you.' }[t] || 'Could not connect.'; },
@@ -4484,7 +4518,7 @@ const NET = G.NET = {
   goHome() { const W = GAME.W, a = GAME.pa, h = this.home; for (const k of ['step', 'use', 'basic', 'dodge', 'damage', 'heal', 'apply', 'kill', 'summon', 'start', 'release', 'fire', 'push', 'launch', 'interrupt']) delete W[k]; W.actors = [a]; W.proj = []; W.fields = []; W.links = []; W.timers = []; W.doms = []; W.fx.length = 0; a.id = h.id; GAME.day = h.day; W.rain = h.rain; this.reset(a); a.alive = true; $('dead').hidden = true; a.minions = []; GAME.refresh(a); a.calc(); a.hp = a.maxhp; a.mp = a.maxmp; a.sp = a.maxsp; a.combatT = 99; a.x = h.x; a.z = h.z; a.warp = 1; R3.cam.set = 0; UI.target = UI.hover = null; MAIN.atk = false; MAIN.walk = null; GAME.slow = 1; G.SAVE.now(); },
   csig() { const P = GAME.P; return JSON.stringify([P.look, P.slots, P.pas, P.level, P.cxMax, Object.keys(P.eq).map(k => P.eq[k] && [P.eq[k].uid, P.eq[k].props.length, P.eq[k].fx.length]), P.bps.filter(b => P.slots.includes(b.id) || P.pas.includes(b.id)).map(b => [b.id, b.m && b.m.pk, b.m && G.MAS.rank(b), b.look]), ['vitality', 'warding', 'might', 'archery', 'sorcery', 'binding', 'restoration'].map(k => P.skill(k))]); },
   gUse(c, ab, aim) { if (c !== GAME.pa) return 'No'; const W = GAME.W, r = W.canUse(c, ab); if (r) return r; if (!GAME.P.slots.includes(ab.id)) return 'Put it in a slot first'; if (W.t < (this.uT || 0)) return 'Still casting'; this.uT = W.t + .12; const m = { k: 'u', i: ab.id, x: aim.x, z: aim.z }; if (aim.target) m.t = aim.target.id; if (!['toggle', 'auto'].includes(ab.act.mode) && !ab.act.charges && !ab.act.stages) c.cds[ab.id] = { t: W.t + .5, d: .5 }; this.put(this.conn, m); return ''; },
-  gBasic(c, t) { const W = GAME.W; if (!c.alive || c.cc || c.casting || W.t < (c.atkT || 0)) return false; c.atkT = W.t + .08; if (t) c.f = angTo(c, t); this.ia = t ? t.id : -1; return true; },
+  gBasic(c, t) { const W = GAME.W; if (!c.alive || c.cc || c.casting || W.t < (c.atkT || 0)) return false; if (t && G.lunges(W, c, t)) c.lungeT = W.t + 3; c.atkT = W.t + .08; if (t) c.f = angTo(c, t); this.ia = t ? t.id : -1; return true; },
   gDodge(c, x, z) { const W = GAME.W; if (!c.alive || c.cc || c.sp < 22 * (1 - c.P('dodge')) || W.t < (c.dodgeNext || 0) || c.leap) return false; c.dodgeNext = W.t + .5; this.input(1); this.put(this.conn, { k: 'd', x: +x.toFixed(2), z: +z.toFixed(2) }); return true; },
   input(now) { const a = GAME.pa, n = performance.now(); if (!now && n - (this.it || 0) < 45) return; this.it = n; const R = v => Math.round(v * 100) / 100, m = { k: 'in', x: R(a.x), z: R(a.z), f: R(a.f), mx: R(a.mx), mz: R(a.mz), w: this.wc, fa: this.fa }; if (a.blocking) m.b = 1; if (a.mt) { m.mt = a.mt; m.al = R(a.alt || 0); } if (this.ia) { m.a = this.ia; this.ia = 0; } if (a.casting && !document.hidden) { const q = a.slots.find(s => s && s.id === a.casting.ab.id); if (q) { const t = MAIN.liveAim(q); m.ax = R(t.x); m.az = R(t.z); if (t.target) m.at = t.target.id; } } this.put(this.conn, m); },
   guestStep(dt) {
@@ -5116,7 +5150,7 @@ const MAIN = G.MAIN = {
   control(dt) {
     const a = GAME.pa, W = GAME.W; if (!a.alive) { a.mx = a.mz = 0; return; } if (a.mt) G.MOUNT.steer(dt); const k = this.keys; if (k.ArrowLeft) R3.cam.yaw += dt * 2.2; if (k.ArrowRight) R3.cam.yaw -= dt * 2.2; const d = this.dir(); a.mx = a.mz = 0; if (d) { this.walk = null; this.free = 0; a.mx = d.x; a.mz = d.z; if (!a.casting) a.f += angDiff(a.f, Math.atan2(d.x, d.z)) * Math.min(1, dt * 14); } if (this.blk && !a.mt) { const t = UI.target && W.hostile(a, UI.target) ? UI.target : null, g = t || (this.touch ? null : R3.ground(this.mx, this.my)); if (g) a.f = angTo(a, g); W.setBlock(a, true); if (!a.casting && a.cc) a.blocking = false; } else a.blocking = false;
     { const t = UI.target; if (k.KeyF && !this.atk && G.SIM.canFight(t)) this.atk = true; if (this.atk && G.SIM.canFight(t)) { if (d) this.atk = false; else if (!a.blocking && !a.cc) { const D = dist(a, t); if (D > 36) this.atk = false; else if (D < a.weapon.r + t.r * .6) G.SIM.brawl(t); else { this.walk = null; a.mx = (t.x - a.x) / D; a.mz = (t.z - a.z) / D; if (!a.casting) a.f += angDiff(a.f, angTo(a, t)) * .3; AI.unstick(a, t); } } } }
-    const t = UI.target, wp = a.weapon; if (t && t.alive && this.atk && W.hostile(a, t) && !a.blocking) { const D = dist(a, t); if (D < wp.r + t.r * .6) { if (!GAME.P.opts.manual || k.KeyF) W.basic(a, t); if (!d && !a.casting) a.f += angDiff(a.f, angTo(a, t)) * .3; } else if (!d && !this.walk && D < 36) { a.mx = (t.x - a.x) / D; a.mz = (t.z - a.z) / D; if (!a.casting) a.f += angDiff(a.f, angTo(a, t)) * .3; AI.unstick(a, t); } } else if (k.KeyF) { const h = UI.hover && W.hostile(a, UI.hover) ? UI.hover : null, g = h || R3.ground(this.mx, this.my); a.f = angTo(a, g); W.basic(a, h); }
+    const t = UI.target, wp = a.weapon; if (t && t.alive && this.atk && W.hostile(a, t) && !a.blocking) { const D = dist(a, t); if (D < wp.r + t.r * .6 || (!d && !GAME.P.opts.manual && W.canLunge(a, t))) { if (!GAME.P.opts.manual || k.KeyF) W.basic(a, t); if (!d && !a.casting) a.f += angDiff(a.f, angTo(a, t)) * .3; } else if (!d && !this.walk && D < 36) { a.mx = (t.x - a.x) / D; a.mz = (t.z - a.z) / D; if (!a.casting) a.f += angDiff(a.f, angTo(a, t)) * .3; AI.unstick(a, t); } } else if (k.KeyF) { const h = UI.hover && W.hostile(a, UI.hover) ? UI.hover : null, g = h || R3.ground(this.mx, this.my); a.f = angTo(a, g); W.basic(a, h); }
     if (this.walk && !d) { const w = this.walk, D = dist(a, w), stop = w.s ? 2.6 : .4; w.t += dt; if (D < stop || w.t > 40 || (w.n || 0) > 26) { if (w.s && D < 4.4) { const i = UI.near().findIndex(q => q.s === w.s); if (i >= 0) UI.use(i); } this.walk = null; } else { a.mx = (w.x - a.x) / D; a.mz = (w.z - a.z) / D; if (!a.casting) a.f += angDiff(a.f, angTo(a, w)) * Math.min(1, dt * 12); w.lt = (w.lt || 0) + dt; if (w.lt > .3) { w.lt = 0; if (Math.hypot(a.x - (w.lx ?? 1e9), a.z - (w.lz ?? 1e9)) < .4) { w.n = (w.n || 0) + 3; w.sd = (w.sd || 1) * -1; w.st = .55; } w.lx = a.x; w.lz = a.z; } if (w.st > 0) { w.st -= dt; const g = angTo(a, w) + 1.2 * w.sd; a.mx = Math.sin(g); a.mz = Math.cos(g); } } }
     if (this.queue) { const q = this.queue; if (performance.now() - q.t > (q.how ? 1100 : 600)) this.queue = null; else if (!W.canUse(a, q.ab)) { this.queue = null; this.cast(q.i, q.ab, q.how); } }
   },
